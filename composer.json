@@ -1,0 +1,12 @@
+{
+  "name": "drupal/book_audio_pipeline",
+  "description": "Queues audio transcription jobs for Media audio and builds editorial transcript content for Book nodes.",
+  "type": "drupal-module",
+  "license": "GPL-2.0-or-later",
+  "require": {
+    "drupal/core": "^11"
+  },
+  "keywords": [
+    "Drupal"
+  ]
+}

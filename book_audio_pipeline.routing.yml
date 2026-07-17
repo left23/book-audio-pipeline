@@ -1,0 +1,7 @@
+book_audio_pipeline.settings:
+  path: '/admin/config/media/book-audio-pipeline'
+  defaults:
+    _form: '\Drupal\book_audio_pipeline\Form\BookAudioPipelineSettingsForm'
+    _title: 'Book Audio Pipeline'
+  requirements:
+    _permission: 'administer book audio pipeline'

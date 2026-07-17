@@ -1,0 +1,29 @@
+services:
+  logger.channel.book_audio_pipeline:
+    parent: logger.channel_base
+    arguments: ['book_audio_pipeline']
+
+  # Generic adapter: works with Deepgram and compatible APIs.
+  book_audio_pipeline.transcriber.generic:
+    class: Drupal\book_audio_pipeline\Transcriber\GenericTranscriber
+    arguments:
+      - '@http_client'
+      - '@config.factory'
+      - '@logger.channel.book_audio_pipeline'
+
+  book_audio_pipeline.transcription_service:
+    class: Drupal\book_audio_pipeline\Service\TranscriptionService
+    arguments:
+      - '@config.factory'
+      - '@logger.channel.book_audio_pipeline'
+      - '@book_audio_pipeline.transcriber.generic'
+
+  book_audio_pipeline.book_audio_subscriber:
+    class: Drupal\book_audio_pipeline\EventSubscriber\BookAudioSubscriber
+    arguments:
+      - '@queue'
+      - '@config.factory'
+      - '@entity_type.manager'
+      - '@logger.channel.book_audio_pipeline'
+    tags:
+      - { name: event_subscriber }

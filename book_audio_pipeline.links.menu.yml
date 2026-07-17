@@ -1,0 +1,5 @@
+book_audio_pipeline.settings:
+  title: 'Book Audio Pipeline'
+  description: 'Configure bundle mapping and generic transcription provider settings.'
+  route_name: book_audio_pipeline.settings
+  parent: system.admin_config_media

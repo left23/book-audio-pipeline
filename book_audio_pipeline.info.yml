@@ -1,0 +1,12 @@
+name: Book Audio Pipeline
+type: module
+description: 'Queues audio transcription jobs when Book nodes are updated with media audio and writes transcript output to field_transcript.'
+core_version_requirement: ^11
+package: Custom
+configure: book_audio_pipeline.settings
+dependencies:
+  - drupal:file
+  - drupal:node
+  - drupal:media
+  - drupal:options
+  - drupal:text

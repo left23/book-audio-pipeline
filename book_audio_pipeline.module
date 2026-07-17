@@ -1,0 +1,278 @@
+<?php
+
+declare(strict_types=1);
+
+use Drupal\book_audio_pipeline\Event\BookAudioPipelineEvents;
+use Drupal\book_audio_pipeline\Event\BookAudioUpdatedEvent;
+use Drupal\Core\Entity\EntityInterface;
+use Drupal\Core\Form\FormStateInterface;
+use Drupal\media\MediaInterface;
+use Drupal\node\NodeInterface;
+
+/**
+ * Implements hook_entity_presave().
+ */
+function book_audio_pipeline_entity_presave(EntityInterface $entity): void {
+  if (!$entity instanceof MediaInterface) {
+    return;
+  }
+
+  _book_audio_pipeline_prepare_media_status($entity);
+}
+
+/**
+ * Implements hook_entity_insert().
+ */
+function book_audio_pipeline_entity_insert(EntityInterface $entity): void {
+  if (!$entity instanceof MediaInterface) {
+    return;
+  }
+
+  _book_audio_pipeline_dispatch_media_pending_event($entity);
+}
+
+/**
+ * Implements hook_entity_update().
+ */
+function book_audio_pipeline_entity_update(EntityInterface $entity): void {
+  if (!$entity instanceof MediaInterface) {
+    return;
+  }
+
+  _book_audio_pipeline_dispatch_media_pending_event($entity);
+}
+
+/**
+ * Implements hook_form_BASE_FORM_ID_alter() for node forms.
+ */
+function book_audio_pipeline_form_node_form_alter(array &$form, FormStateInterface $form_state, string $form_id): void {
+  $form_object = $form_state->getFormObject();
+  if (!method_exists($form_object, 'getEntity')) {
+    return;
+  }
+
+  $entity = $form_object->getEntity();
+  if (!$entity instanceof NodeInterface || $entity->isNew()) {
+    return;
+  }
+
+  $config = \Drupal::config('book_audio_pipeline.settings');
+  $target_bundle = (string) ($config->get('book_bundle') ?? 'book');
+  if ($entity->bundle() !== $target_bundle) {
+    return;
+  }
+
+  $audio_field = (string) ($config->get('audio_media_field') ?? 'field_audio_recording');
+  $transcript_field = (string) ($config->get('transcript_field') ?? 'field_transcript');
+  if (!$entity->hasField($audio_field) || !$entity->hasField($transcript_field) || !isset($form['actions'])) {
+    return;
+  }
+
+  $default_submit = $form['actions']['submit']['#submit'] ?? [];
+  $form['actions']['generate_transcript'] = [
+    '#type' => 'submit',
+    '#value' => t('Generate transcript from media'),
+    '#submit' => array_merge($default_submit, ['book_audio_pipeline_generate_transcript_submit']),
+    '#weight' => 25,
+  ];
+}
+
+/**
+ * Submit callback: generates editorial transcript on demand for Book node.
+ */
+function book_audio_pipeline_generate_transcript_submit(array &$form, FormStateInterface $form_state): void {
+  $form_object = $form_state->getFormObject();
+  if (!method_exists($form_object, 'getEntity')) {
+    return;
+  }
+
+  $node = $form_object->getEntity();
+  if (!$node instanceof NodeInterface) {
+    return;
+  }
+
+  $config = \Drupal::config('book_audio_pipeline.settings');
+  $audio_field = (string) ($config->get('audio_media_field') ?? 'field_audio_recording');
+  $transcript_field = (string) ($config->get('transcript_field') ?? 'field_transcript');
+  if (!$node->hasField($audio_field) || !$node->hasField($transcript_field)) {
+    return;
+  }
+
+  $generated = _book_audio_pipeline_build_node_editorial_transcript($node, $audio_field);
+  _book_audio_pipeline_set_text_field_value($node, $transcript_field, $generated);
+  $node->save();
+
+  if ($generated === '') {
+    \Drupal::messenger()->addWarning(t('No media transcripts were found to generate editorial transcript content.'));
+    return;
+  }
+
+  \Drupal::messenger()->addStatus(t('Editorial transcript has been generated from linked media transcripts.'));
+}
+
+/**
+ * Sets media status to pending when a new file needs transcription.
+ */
+function _book_audio_pipeline_prepare_media_status(MediaInterface $media): void {
+  $config = \Drupal::config('book_audio_pipeline.settings');
+  $media_bundle = (string) ($config->get('media_bundle') ?? 'spoken_word');
+  if ($media->bundle() !== $media_bundle) {
+    return;
+  }
+
+  $media_file_field = (string) ($config->get('media_audio_file_field') ?? 'field_media_audio_file');
+  $media_transcript_field = (string) ($config->get('media_transcript_field') ?? 'field_transcription');
+  $media_status_field = (string) ($config->get('media_status_field') ?? 'field_transcription_status');
+  if (!$media->hasField($media_file_field) || !$media->hasField($media_transcript_field) || !$media->hasField($media_status_field)) {
+    return;
+  }
+
+  $current_filename = _book_audio_pipeline_get_media_file_name($media, $media_file_field);
+  if ($current_filename === NULL) {
+    return;
+  }
+
+  $set_pending = FALSE;
+
+  if ($media->isNew()) {
+    $set_pending = TRUE;
+  }
+  else {
+    $original = $media->original ?? NULL;
+    if ($original instanceof MediaInterface) {
+      $original_filename = _book_audio_pipeline_get_media_file_name($original, $media_file_field);
+      if ($original_filename !== $current_filename) {
+        // New file selected on media: clear old transcript and retrigger.
+        $media->set($media_transcript_field, '');
+        $set_pending = TRUE;
+      }
+    }
+  }
+
+  $transcript_value = trim((string) $media->get($media_transcript_field)->value);
+  $status_value = strtolower(trim((string) $media->get($media_status_field)->value));
+  if ($transcript_value === '' && $status_value === '') {
+    $set_pending = TRUE;
+  }
+
+  if ($set_pending) {
+    $media->set($media_status_field, 'pending');
+  }
+}
+
+/**
+ * Dispatches queue event when media transcription status is pending.
+ */
+function _book_audio_pipeline_dispatch_media_pending_event(MediaInterface $media): void {
+  $config = \Drupal::config('book_audio_pipeline.settings');
+  $media_bundle = (string) ($config->get('media_bundle') ?? 'spoken_word');
+  $media_status_field = (string) ($config->get('media_status_field') ?? 'field_transcription_status');
+
+  if ($media->bundle() !== $media_bundle || !$media->hasField($media_status_field)) {
+    return;
+  }
+
+  $status_value = strtolower(trim((string) $media->get($media_status_field)->value));
+  if ($status_value !== 'pending') {
+    return;
+  }
+
+  \Drupal::service('event_dispatcher')->dispatch(
+    new BookAudioUpdatedEvent((int) $media->id()),
+    BookAudioPipelineEvents::MEDIA_AUDIO_PENDING,
+  );
+}
+
+/**
+ * Builds node editorial transcript from linked media transcripts.
+ */
+function _book_audio_pipeline_build_node_editorial_transcript(NodeInterface $node, string $audio_field): string {
+  $media_ids = _book_audio_pipeline_get_media_target_ids($node, $audio_field);
+  if ($media_ids === []) {
+    return '';
+  }
+
+  $config = \Drupal::config('book_audio_pipeline.settings');
+  $media_transcript_field = (string) ($config->get('media_transcript_field') ?? 'field_transcription');
+
+  $media_storage = \Drupal::entityTypeManager()->getStorage('media');
+  $media_entities = $media_storage->loadMultiple($media_ids);
+
+  $parts = [];
+  foreach ($media_ids as $media_id) {
+    if (!isset($media_entities[$media_id])) {
+      continue;
+    }
+    $media = $media_entities[$media_id];
+    if (!$media instanceof MediaInterface || !$media->hasField($media_transcript_field)) {
+      continue;
+    }
+
+    $value = trim((string) $media->get($media_transcript_field)->value);
+    if ($value !== '') {
+      $parts[] = $value;
+    }
+  }
+
+  return implode("\n\n", $parts);
+}
+
+/**
+ * Extracts referenced media IDs from a node media reference field.
+ *
+ * @return int[]
+ *   Referenced media IDs.
+ */
+function _book_audio_pipeline_get_media_target_ids(NodeInterface $node, string $field_name): array {
+  $values = $node->get($field_name)->getValue();
+  if ($values === []) {
+    return [];
+  }
+
+  $ids = [];
+  foreach ($values as $value) {
+    if (!isset($value['target_id'])) {
+      continue;
+    }
+    $ids[] = (int) $value['target_id'];
+  }
+
+  return array_values(array_unique($ids));
+}
+
+/**
+ * Resolves current media file name from configured file field.
+ */
+function _book_audio_pipeline_get_media_file_name(MediaInterface $media, string $media_file_field): ?string {
+  if (!$media->hasField($media_file_field) || $media->get($media_file_field)->isEmpty()) {
+    return NULL;
+  }
+
+  $file = $media->get($media_file_field)->entity;
+  if (!$file) {
+    return NULL;
+  }
+
+  return (string) $file->getFilename();
+}
+
+/**
+ * Sets text field value with safe handling for formatted/unformatted types.
+ */
+function _book_audio_pipeline_set_text_field_value(EntityInterface $entity, string $field_name, string $value): void {
+  if (!$entity->hasField($field_name)) {
+    return;
+  }
+
+  $field_type = $entity->getFieldDefinition($field_name)->getType();
+  if (in_array($field_type, ['text', 'text_with_summary'], TRUE)) {
+    $entity->set($field_name, [
+      'value' => $value,
+      'summary' => '',
+      'format' => 'plain_text',
+    ]);
+    return;
+  }
+
+  $entity->set($field_name, $value);
+}

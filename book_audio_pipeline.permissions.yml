@@ -1,0 +1,4 @@
+administer book audio pipeline:
+  title: 'Administer Book Audio Pipeline'
+  description: 'Manage settings for bundle/field mapping and transcription provider options.'
+  restrict access: true

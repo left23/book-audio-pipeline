@@ -1,0 +1,49 @@
+book_audio_pipeline.settings:
+  type: config_object
+  label: 'Book audio pipeline settings'
+  mapping:
+    book_bundle:
+      type: string
+      label: 'Book content type machine name'
+    audio_media_field:
+      type: string
+      label: 'Book audio media field machine name'
+    media_bundle:
+      type: string
+      label: 'Media type machine name for audio uploads'
+    media_audio_file_field:
+      type: string
+      label: 'Media audio file field machine name'
+    media_transcript_field:
+      type: string
+      label: 'Media transcript field machine name'
+    media_status_field:
+      type: string
+      label: 'Media transcription status field machine name'
+    transcript_field:
+      type: string
+      label: 'Transcript field machine name'
+    generic_api_key:
+      type: string
+      label: 'Generic API key (settings override)'
+    generic_endpoint:
+      type: string
+      label: 'Generic transcriber endpoint URL'
+    generic_auth_header:
+      type: string
+      label: 'Generic auth HTTP header name'
+    generic_auth_prefix:
+      type: string
+      label: 'Generic auth value prefix (Token, Bearer, etc.)'
+    generic_request_type:
+      type: string
+      label: 'Generic request type (body | multipart)'
+    generic_content_type:
+      type: string
+      label: 'Generic Content-Type header for body requests'
+    generic_query_params:
+      type: string
+      label: 'Generic query params appended to endpoint'
+    generic_response_path:
+      type: string
+      label: 'Generic dot-notation path to transcript in JSON response'

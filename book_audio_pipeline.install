@@ -1,0 +1,346 @@
+<?php
+
+declare(strict_types=1);
+
+use Drupal\field\Entity\FieldConfig;
+use Drupal\field\Entity\FieldStorageConfig;
+use Drupal\media\Entity\MediaType;
+use Drupal\node\Entity\NodeType;
+
+/**
+ * Implements hook_requirements().
+ */
+function book_audio_pipeline_requirements(string $phase): array {
+  $requirements = [];
+
+  if ($phase !== 'install' && $phase !== 'runtime') {
+    return $requirements;
+  }
+
+  $config = \Drupal::config('book_audio_pipeline.settings');
+  $bundle = (string) ($config->get('book_bundle') ?? 'book');
+  $audio_field = (string) ($config->get('audio_media_field') ?? 'field_audio_recording');
+  $media_bundle = (string) ($config->get('media_bundle') ?? 'spoken_word');
+  $media_file_field = (string) ($config->get('media_audio_file_field') ?? 'field_media_audio_file');
+
+  if ($phase === 'install') {
+    if (!NodeType::load($bundle)) {
+      $requirements['book_audio_pipeline_bundle_install'] = [
+        'title' => t('Book Audio Pipeline'),
+        'severity' => REQUIREMENT_WARNING,
+        'description' => t(
+          'The content type "<em>@bundle</em>" does not exist. It will be auto-created during module install.',
+          ['@bundle' => $bundle],
+        ),
+      ];
+    }
+
+    if (!MediaType::load($media_bundle)) {
+      $requirements['book_audio_pipeline_media_bundle_install'] = [
+        'title' => t('Book Audio Pipeline'),
+        'severity' => REQUIREMENT_WARNING,
+        'description' => t(
+          'The media type "<em>@bundle</em>" does not exist. It will be auto-created during module install.',
+          ['@bundle' => $media_bundle],
+        ),
+      ];
+    }
+
+    return $requirements;
+  }
+
+  if (!NodeType::load($bundle)) {
+    $requirements['book_audio_pipeline_bundle'] = [
+      'title' => t('Book Audio Pipeline'),
+      'severity' => REQUIREMENT_ERROR,
+      'description' => t(
+        'The configured content type "<em>@bundle</em>" no longer exists. Recreate it or update <code>book_bundle</code>.',
+        ['@bundle' => $bundle],
+      ),
+    ];
+  }
+
+  if (!MediaType::load($media_bundle)) {
+    $requirements['book_audio_pipeline_media_bundle'] = [
+      'title' => t('Book Audio Pipeline'),
+      'severity' => REQUIREMENT_ERROR,
+      'description' => t(
+        'The configured media type "<em>@bundle</em>" no longer exists. Recreate it or update <code>media_bundle</code>.',
+        ['@bundle' => $media_bundle],
+      ),
+    ];
+  }
+
+  if (NodeType::load($bundle)) {
+    $field_exists = (bool) FieldConfig::loadByName('node', $bundle, $audio_field);
+    if (!$field_exists) {
+      $requirements['book_audio_pipeline_audio_field'] = [
+        'title' => t('Book Audio Pipeline'),
+        'severity' => REQUIREMENT_WARNING,
+        'description' => t(
+          'The audio reference field "<em>@field</em>" was not found on content type "<em>@bundle</em>". No transcription jobs will be queued. Update the <code>audio_media_field</code> config key to match your field machine name.',
+          ['@field' => $audio_field, '@bundle' => $bundle],
+        ),
+      ];
+    }
+
+    $transcript_field = (string) ($config->get('transcript_field') ?? 'field_transcript');
+    $transcript_exists = (bool) FieldConfig::loadByName('node', $bundle, $transcript_field);
+    if (!$transcript_exists) {
+      $requirements['book_audio_pipeline_transcript_field'] = [
+        'title' => t('Book Audio Pipeline'),
+        'severity' => REQUIREMENT_WARNING,
+        'description' => t(
+          'The editorial transcript field "<em>@field</em>" was not found on content type "<em>@bundle</em>". Update <code>transcript_field</code> or run update hooks.',
+          ['@field' => $transcript_field, '@bundle' => $bundle],
+        ),
+      ];
+    }
+  }
+
+  if (MediaType::load($media_bundle)) {
+    $media_field_exists = (bool) FieldConfig::loadByName('media', $media_bundle, $media_file_field);
+    if (!$media_field_exists) {
+      $requirements['book_audio_pipeline_media_file_field'] = [
+        'title' => t('Book Audio Pipeline'),
+        'severity' => REQUIREMENT_WARNING,
+        'description' => t(
+          'The media file field "<em>@field</em>" was not found on media type "<em>@bundle</em>". Update the <code>media_audio_file_field</code> config key.',
+          ['@field' => $media_file_field, '@bundle' => $media_bundle],
+        ),
+      ];
+    }
+
+    $media_transcript_field = (string) ($config->get('media_transcript_field') ?? 'field_transcription');
+    if (!FieldConfig::loadByName('media', $media_bundle, $media_transcript_field)) {
+      $requirements['book_audio_pipeline_media_transcript_field'] = [
+        'title' => t('Book Audio Pipeline'),
+        'severity' => REQUIREMENT_WARNING,
+        'description' => t(
+          'The media transcript field "<em>@field</em>" was not found on media type "<em>@bundle</em>". Update <code>media_transcript_field</code> or run update hooks.',
+          ['@field' => $media_transcript_field, '@bundle' => $media_bundle],
+        ),
+      ];
+    }
+
+    $media_status_field = (string) ($config->get('media_status_field') ?? 'field_transcription_status');
+    if (!FieldConfig::loadByName('media', $media_bundle, $media_status_field)) {
+      $requirements['book_audio_pipeline_media_status_field'] = [
+        'title' => t('Book Audio Pipeline'),
+        'severity' => REQUIREMENT_WARNING,
+        'description' => t(
+          'The media transcription status field "<em>@field</em>" was not found on media type "<em>@bundle</em>". Update <code>media_status_field</code> or run update hooks.',
+          ['@field' => $media_status_field, '@bundle' => $media_bundle],
+        ),
+      ];
+    }
+  }
+
+  return $requirements;
+}
+
+/**
+ * Implements hook_install().
+ */
+function book_audio_pipeline_install(): void {
+  _book_audio_pipeline_provision_defaults();
+}
+
+/**
+ * Ensures configured bundles and fields exist.
+ */
+function _book_audio_pipeline_provision_defaults(): void {
+  $config = \Drupal::config('book_audio_pipeline.settings');
+  $book_bundle = (string) ($config->get('book_bundle') ?? 'book');
+  $audio_media_field = (string) ($config->get('audio_media_field') ?? 'field_audio_recording');
+  $field_name = (string) ($config->get('transcript_field') ?? 'field_transcript');
+  $media_bundle = (string) ($config->get('media_bundle') ?? 'spoken_word');
+  $media_audio_file_field = (string) ($config->get('media_audio_file_field') ?? 'field_media_audio_file');
+  $media_transcript_field = (string) ($config->get('media_transcript_field') ?? 'field_transcription');
+  $media_status_field = (string) ($config->get('media_status_field') ?? 'field_transcription_status');
+
+  _book_audio_pipeline_ensure_node_type($book_bundle);
+  _book_audio_pipeline_ensure_media_type($media_bundle, $media_audio_file_field);
+
+  _book_audio_pipeline_ensure_field_storage('node', $audio_media_field, 'entity_reference', [
+    'cardinality' => -1,
+    'settings' => [
+      'target_type' => 'media',
+    ],
+  ]);
+  _book_audio_pipeline_ensure_field_config('node', $book_bundle, $audio_media_field, [
+    'label' => 'Audio recording',
+    'description' => 'Audio media items used for transcription.',
+    'required' => FALSE,
+    'settings' => [
+      'handler' => 'default:media',
+      'handler_settings' => [
+        'target_bundles' => [$media_bundle => $media_bundle],
+      ],
+    ],
+  ]);
+
+  _book_audio_pipeline_ensure_field_storage('node', $field_name, 'text_with_summary', [
+    'cardinality' => 1,
+    'translatable' => TRUE,
+  ]);
+  _book_audio_pipeline_ensure_field_config('node', $book_bundle, $field_name, [
+    'label' => 'Transcript (editorial)',
+    'description' => 'Editorial transcript generated on demand from linked media transcripts.',
+    'required' => FALSE,
+    'settings' => [],
+  ]);
+
+  _book_audio_pipeline_ensure_field_storage('media', $media_audio_file_field, 'file', [
+    'cardinality' => 1,
+    'settings' => [
+      'target_type' => 'file',
+      'uri_scheme' => 'public',
+    ],
+  ]);
+  _book_audio_pipeline_ensure_field_config('media', $media_bundle, $media_audio_file_field, [
+    'label' => 'Audio file',
+    'description' => 'Source audio file for transcription.',
+    'required' => FALSE,
+    'settings' => [
+      'file_directory' => 'audio',
+      'file_extensions' => 'aac flac m4a mp3 ogg opus wav',
+      'max_filesize' => '',
+      'description_field' => FALSE,
+      'handler' => 'default:file',
+      'handler_settings' => [],
+    ],
+  ]);
+
+  _book_audio_pipeline_ensure_field_storage('media', $media_transcript_field, 'text_with_summary', [
+    'cardinality' => 1,
+    'translatable' => TRUE,
+  ]);
+  _book_audio_pipeline_ensure_field_config('media', $media_bundle, $media_transcript_field, [
+    'label' => 'Transcript',
+    'description' => 'Auto-generated transcript for this media item.',
+    'required' => FALSE,
+    'settings' => [],
+  ]);
+
+  _book_audio_pipeline_ensure_field_storage('media', $media_status_field, 'list_string', [
+    'cardinality' => 1,
+    'settings' => [
+      'allowed_values' => [
+        'pending' => 'Pending',
+        'processing' => 'Processing',
+        'complete' => 'Complete',
+        'failed' => 'Failed',
+      ],
+    ],
+  ]);
+  _book_audio_pipeline_ensure_field_config('media', $media_bundle, $media_status_field, [
+    'label' => 'Transcription status',
+    'description' => 'Transcription state for this media item.',
+    'required' => FALSE,
+    'default_value' => [['value' => 'pending']],
+    'settings' => [],
+  ]);
+}
+
+/**
+ * Ensures a node bundle exists.
+ */
+function _book_audio_pipeline_ensure_node_type(string $bundle): void {
+  if (NodeType::load($bundle)) {
+    return;
+  }
+
+  NodeType::create([
+    'type' => $bundle,
+    'name' => _book_audio_pipeline_label_from_machine_name($bundle),
+  ])->save();
+}
+
+/**
+ * Ensures a media bundle exists.
+ */
+function _book_audio_pipeline_ensure_media_type(string $bundle, string $source_field): void {
+  if (MediaType::load($bundle)) {
+    return;
+  }
+
+  MediaType::create([
+    'id' => $bundle,
+    'label' => _book_audio_pipeline_label_from_machine_name($bundle),
+    'source' => 'audio_file',
+    'new_revision' => FALSE,
+    'source_configuration' => [
+      'source_field' => $source_field,
+    ],
+  ])->save();
+}
+
+/**
+ * Ensures field storage exists with the expected field type.
+ */
+function _book_audio_pipeline_ensure_field_storage(string $entity_type, string $field_name, string $expected_type, array $definition): void {
+  // Compatible field types that can be used interchangeably for text storage.
+  $compatible_types = [
+    'text_with_summary' => ['text_long', 'text_with_summary'],
+    'text_long' => ['text_long', 'text_with_summary'],
+  ];
+
+  $storage = FieldStorageConfig::loadByName($entity_type, $field_name);
+  if ($storage) {
+    $actual_type = $storage->getType();
+    $accepted_types = $compatible_types[$expected_type] ?? [$expected_type];
+    if (!in_array($actual_type, $accepted_types, TRUE)) {
+      throw new \RuntimeException(sprintf(
+        'Book Audio Pipeline: field storage %s.%s exists with type %s, expected %s. Update your configuration to use a non-conflicting field name.',
+        $entity_type,
+        $field_name,
+        $actual_type,
+        $expected_type,
+      ));
+    }
+    return;
+  }
+
+  FieldStorageConfig::create($definition + [
+    'field_name' => $field_name,
+    'entity_type' => $entity_type,
+    'type' => $expected_type,
+  ])->save();
+}
+
+/**
+ * Ensures field config exists on a bundle.
+ */
+function _book_audio_pipeline_ensure_field_config(string $entity_type, string $bundle, string $field_name, array $definition): void {
+  $field = FieldConfig::loadByName($entity_type, $bundle, $field_name);
+  if ($field) {
+    $field->setLabel((string) ($definition['label'] ?? $field->label()));
+    $field->setDescription((string) ($definition['description'] ?? $field->getDescription()));
+    if (isset($definition['required'])) {
+      $field->setRequired((bool) $definition['required']);
+    }
+    if (isset($definition['default_value'])) {
+      $field->setDefaultValue($definition['default_value']);
+    }
+    if (isset($definition['settings']) && is_array($definition['settings'])) {
+      $field->setSettings($definition['settings']);
+    }
+    $field->save();
+    return;
+  }
+
+  FieldConfig::create($definition + [
+    'field_name' => $field_name,
+    'entity_type' => $entity_type,
+    'bundle' => $bundle,
+  ])->save();
+}
+
+/**
+ * Converts a machine name to a human label.
+ */
+function _book_audio_pipeline_label_from_machine_name(string $machine_name): string {
+  $label = str_replace(['_', '-'], ' ', $machine_name);
+  return mb_convert_case($label, MB_CASE_TITLE, 'UTF-8');
+}

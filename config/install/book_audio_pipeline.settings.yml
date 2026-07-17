@@ -1,0 +1,18 @@
+book_bundle: book
+audio_media_field: field_audio_recording
+media_audio_file_field: field_media_audio_file
+media_bundle: spoken_word
+media_transcript_field: field_transcription
+media_status_field: field_transcription_status
+transcript_field: field_transcript
+
+# --- Generic (Deepgram, custom APIs) ---
+generic_api_key: ''
+generic_endpoint: ''
+generic_auth_header: Authorization
+generic_auth_prefix: Token
+generic_request_type: body
+generic_content_type: audio/wav
+generic_query_params: ''
+# Deepgram default path:
+generic_response_path: 'results.channels.0.alternatives.0.transcript'
